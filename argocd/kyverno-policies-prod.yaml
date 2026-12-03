@@ -1,0 +1,20 @@
+# The production policy profile (signature and registry rules set to Deny).
+# Synced before the app; sync-wave -1 keeps that order when both are applied together.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: kyverno-policies-prod
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  project: incident-tracker
+  source:
+    repoURL: https://github.com/brigghouse/k8s-observability-lab.git
+    targetRevision: v0.1.0
+    path: policies/kyverno/production
+  destination:
+    server: https://kubernetes.default.svc
+  syncPolicy:
+    syncOptions:
+      - ServerSideApply=true

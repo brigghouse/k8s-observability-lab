@@ -1,0 +1,30 @@
+# Dev follows main automatically and heals drift.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: incident-api-dev
+  namespace: argocd
+spec:
+  project: incident-tracker
+  source:
+    repoURL: https://github.com/brigghouse/k8s-observability-lab.git
+    targetRevision: main
+    path: charts/incident-api
+    helm:
+      releaseName: incident-api
+      valueFiles:
+        - ../../environments/dev/values.yaml
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: incident-api-dev
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    managedNamespaceMetadata:
+      labels:
+        pod-security.kubernetes.io/enforce: restricted
+        security.lab/enforce: "true"
+    syncOptions:
+      - CreateNamespace=true
+      - ServerSideApply=true

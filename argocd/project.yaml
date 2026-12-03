@@ -1,0 +1,40 @@
+# Argo CD project: limits what the incident-api Applications may deploy and where.
+# Not exercised in CI (see README, "GitOps and promotion").
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: incident-tracker
+  namespace: argocd
+spec:
+  description: Incident tracker API and its cluster policies
+  sourceRepos:
+    - https://github.com/brigghouse/k8s-observability-lab.git
+  destinations:
+    - server: https://kubernetes.default.svc
+      namespace: incident-api
+    - server: https://kubernetes.default.svc
+      namespace: incident-api-dev
+  # Cluster-scoped objects the project may manage: its namespaces and Kyverno policies.
+  clusterResourceWhitelist:
+    - group: ""
+      kind: Namespace
+    - group: policies.kyverno.io
+      kind: ValidatingPolicy
+    - group: policies.kyverno.io
+      kind: ImageValidatingPolicy
+  namespaceResourceWhitelist:
+    - {group: "", kind: Service}
+    - {group: "", kind: ServiceAccount}
+    - {group: "", kind: ConfigMap}
+    - {group: "", kind: PersistentVolumeClaim}
+    - {group: apps, kind: Deployment}
+    - {group: networking.k8s.io, kind: NetworkPolicy}
+    - {group: networking.k8s.io, kind: Ingress}
+    - {group: autoscaling, kind: HorizontalPodAutoscaler}
+    - {group: policy, kind: PodDisruptionBudget}
+    - {group: monitoring.coreos.com, kind: Probe}
+    - {group: monitoring.coreos.com, kind: ServiceMonitor}
+    - {group: monitoring.coreos.com, kind: PrometheusRule}
+  # Secrets are deliberately absent: SECRET_KEY is created out of band (or by an
+  # external secrets operator), never synced from Git.
+  roles: []

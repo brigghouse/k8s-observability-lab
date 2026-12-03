@@ -1,0 +1,31 @@
+# Prod is pinned to a release tag of this repo and synced by a person.
+# Promotion = a PR that moves targetRevision to a new tag and updates the image
+# digest in environments/prod/values.yaml (see README).
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: incident-api-prod
+  namespace: argocd
+spec:
+  project: incident-tracker
+  source:
+    repoURL: https://github.com/brigghouse/k8s-observability-lab.git
+    targetRevision: v0.1.0
+    path: charts/incident-api
+    helm:
+      releaseName: incident-api
+      valueFiles:
+        - ../../environments/prod/values.yaml
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: incident-api
+  syncPolicy:
+    # No automated sync: a person presses Sync after the PR is merged, so a
+    # bad merge cannot roll straight into production. Drift still shows OutOfSync.
+    managedNamespaceMetadata:
+      labels:
+        pod-security.kubernetes.io/enforce: restricted
+        security.lab/enforce: "true"
+    syncOptions:
+      - CreateNamespace=true
+      - ServerSideApply=true

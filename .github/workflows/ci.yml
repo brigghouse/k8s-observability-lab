@@ -1,0 +1,212 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+# Least privilege by default. Only the publish job, which runs on main only,
+# gets permission to push packages and to request an OIDC token for signing.
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  IMAGE_REPO: ghcr.io/brigghouse/incident-api
+  API_REPOSITORY: brigghouse/secure-api-platform
+
+jobs:
+  static:
+    name: Static checks (no cluster)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Install pinned tools (SHA-256 verified)
+        run: ./scripts/install-tools.sh && echo "$PWD/.bin" >> "$GITHUB_PATH"
+      - name: helm lint, kubeconform, kube-linter, trivy config, promtool, kyverno, actionlint, shellcheck
+        run: ./scripts/static-checks.sh
+      - name: Job summary
+        if: always()
+        run: |
+          if [ -f build/static-results.md ]; then cat build/static-results.md >> "$GITHUB_STEP_SUMMARY"; fi
+          {
+            echo
+            echo "<details><summary>Tool versions</summary>"
+            echo
+            for f in .bin/.*.version; do [ -f "$f" ] && echo "- $(basename "$f" .version | tr -d .): $(cat "$f")"; done
+            echo "</details>"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  build:
+    name: Build image, SBOM, vulnerability scan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Check out the application
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          repository: ${{ env.API_REPOSITORY }}
+          path: api
+          persist-credentials: false
+      - name: Install pinned tools
+        run: ./scripts/install-tools.sh syft trivy && echo "$PWD/.bin" >> "$GITHUB_PATH"
+      - name: Image tag from the application commit
+        id: meta
+        run: echo "tag=sha-$(git -C api rev-parse --short=12 HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Build
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: docker build -t "$IMAGE_REPO:$TAG" api
+      - name: SBOM (CycloneDX, syft)
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          mkdir -p build
+          syft "$IMAGE_REPO:$TAG" -o cyclonedx-json=build/sbom.cdx.json
+          jq -e '.bomFormat == "CycloneDX" and (.components | length > 0)' build/sbom.cdx.json > /dev/null
+      - name: Vulnerability scan (fail on fixable HIGH/CRITICAL before anything is signed)
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: trivy image --quiet --exit-code 1 --severity HIGH,CRITICAL --ignore-unfixed "$IMAGE_REPO:$TAG"
+      - name: Save image for the publish job
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: docker save "$IMAGE_REPO:$TAG" | gzip > build/image.tar.gz
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image-and-sbom
+          path: |
+            build/image.tar.gz
+            build/sbom.cdx.json
+          retention-days: 7
+      - name: Job summary
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          {
+            echo "### Image"
+            echo
+            echo "| | |"
+            echo "|---|---|"
+            echo "| Image | \`$IMAGE_REPO:$TAG\` |"
+            echo "| Built from | \`$API_REPOSITORY@$(git -C api rev-parse HEAD)\` |"
+            echo "| SBOM components | $(jq '.components | length' build/sbom.cdx.json) |"
+            echo "| Trivy (fixable HIGH/CRITICAL) | 0 |"
+            echo "| Published and signed | only on push to main (publish job) |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  publish:
+    name: Push, sign and attest (main only)
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [static, build, e2e]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write   # push to ghcr.io
+      id-token: write   # GitHub OIDC token for cosign keyless signing
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: image-and-sbom
+          path: build
+      - uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Push
+        id: push
+        env:
+          TAG: ${{ needs.build.outputs.tag }}
+        run: |
+          gunzip -c build/image.tar.gz | docker load
+          docker push "$IMAGE_REPO:$TAG" | tee build/push.log
+          # The registry's digest for what was pushed: from the push output, else from the local image.
+          digest=$(grep -oE 'digest: sha256:[0-9a-f]{64}' build/push.log | tail -1 | cut -d' ' -f2)
+          if [ -z "$digest" ]; then
+            digest=$(docker inspect --format '{{index .RepoDigests 0}}' "$IMAGE_REPO:$TAG" | cut -d@ -f2)
+          fi
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "could not determine pushed digest"; exit 1; }
+          echo "ref=$IMAGE_REPO@$digest" >> "$GITHUB_OUTPUT"
+      - name: Sign (keyless) and attest the SBOM, by digest
+        env:
+          REF: ${{ steps.push.outputs.ref }}
+        run: |
+          cosign sign --yes "$REF"
+          cosign attest --yes --type cyclonedx --predicate build/sbom.cdx.json "$REF"
+      - name: Verify with the identity Kyverno will require
+        env:
+          REF: ${{ steps.push.outputs.ref }}
+          IDENTITY: https://github.com/${{ github.repository }}/.github/workflows/ci.yml@refs/heads/main
+        run: |
+          cosign verify "$REF" \
+            --certificate-identity "$IDENTITY" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com > /dev/null
+          cosign verify-attestation "$REF" --type cyclonedx \
+            --certificate-identity "$IDENTITY" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com > /dev/null
+          {
+            echo "### Published"
+            echo
+            echo "| | |"
+            echo "|---|---|"
+            echo "| Image | \`$REF\` |"
+            echo "| Signature | verified for \`$IDENTITY\` |"
+            echo "| SBOM attestation | CycloneDX, verified for the same identity |"
+            echo "| Promote | put this digest in \`environments/prod/values.yaml\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  e2e:
+    name: End-to-end on kind
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Check out the application
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          repository: ${{ env.API_REPOSITORY }}
+          path: api
+          persist-credentials: false
+      - name: Install kind and kubectl
+        uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
+        with:
+          version: v0.33.0
+          install_only: true
+      - name: Install pinned tools
+        run: ./scripts/install-tools.sh helm yq && echo "$PWD/.bin" >> "$GITHUB_PATH"
+      - name: make up (cluster, image, monitoring, Kyverno, app)
+        run: make up API_SRC=api
+      - name: Smoke test
+        run: make smoke
+      - name: Chaos test
+        run: make chaos
+      - name: Job summary
+        if: always()
+        run: |
+          if [ -f build/e2e-results.md ]; then cat build/e2e-results.md >> "$GITHUB_STEP_SUMMARY"; fi
+      - name: Dump cluster state on failure
+        if: failure()
+        run: ./scripts/dump-logs.sh build/logs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: e2e-logs
+          path: build/logs
+          retention-days: 7

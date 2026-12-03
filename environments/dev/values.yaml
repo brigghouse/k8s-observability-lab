@@ -1,0 +1,18 @@
+# Dev: the Argo CD Application tracks main. CI pushes
+# ghcr.io/brigghouse/incident-api:sha-<12-char git sha> on every merge to main;
+# a bump PR writes that tag here. The zeros are a placeholder until the first bump.
+image:
+  repository: ghcr.io/brigghouse/incident-api
+  tag: "sha-000000000000"
+  pullPolicy: IfNotPresent
+
+metrics:
+  enabled: false
+
+alerts:
+  slo:
+    objective: 0.995
+
+# Keep dev's probe series apart from prod's if both report to one Prometheus.
+probe:
+  jobName: incident-api-dev-health

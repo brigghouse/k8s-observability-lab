@@ -1,0 +1,28 @@
+# Prod: changes only through a promotion PR (see README, "GitOps and promotion").
+# The digest below is a placeholder until the first promotion; the PR replaces
+# it with the digest that was signed, attested and verified in CI and has run
+# in dev. Deploying by digest means the bytes Kyverno verifies are the bytes
+# that run, and nothing can change under a reused tag.
+image:
+  repository: ghcr.io/brigghouse/incident-api
+  digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+  requireDigest: true
+  pullPolicy: IfNotPresent
+
+ingress:
+  enabled: true
+  className: nginx
+  host: incidents.example.internal
+  annotations:
+    nginx.ingress.kubernetes.io/limit-rps: "20"
+  tls:
+    - hosts: [incidents.example.internal]
+      secretName: incidents-tls
+
+persistence:
+  enabled: true
+  size: 5Gi
+
+# Switch to request-based SLIs once the app exposes /metrics.
+metrics:
+  enabled: true

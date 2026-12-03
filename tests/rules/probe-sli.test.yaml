@@ -1,0 +1,181 @@
+# Unit tests for the probe-based SLI (metrics.enabled=false, the default).
+# Run: make rules-test  (renders the chart, then promtool test rules).
+rule_files:
+  - ../../build/rules/probe-sli.yaml
+evaluation_interval: 15s
+
+tests:
+  # --- IncidentApiDown -------------------------------------------------
+  - name: api down fires after 1m of failed probes, not before
+    interval: 15s
+    input_series:
+      - series: 'probe_success{job="incident-api-health", instance="http://incident-api.incident-api.svc:8000/health", namespace="incident-api", service="incident-api"}'
+        values: '1x19 0x20'          # up for 5m, then down
+    alert_rule_test:
+      - alertname: IncidentApiDown
+        eval_time: 5m30s             # down for 30s: pending, not firing
+        exp_alerts: []
+      - alertname: IncidentApiDown
+        eval_time: 6m30s             # down for 1m30s: firing
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: incident-api-health
+              instance: http://incident-api.incident-api.svc:8000/health
+              namespace: incident-api
+              service: incident-api
+            exp_annotations:
+              summary: Incident API health check is failing
+              description: 'GET http://incident-api.incident-api.svc:8000/health has failed every probe for at least 1m.'
+              runbook_url: https://github.com/brigghouse/k8s-observability-lab/blob/main/docs/runbooks/api-down.md
+
+  - name: a pod restart shorter than the for window does not fire IncidentApiDown
+    interval: 15s
+    input_series:
+      - series: 'probe_success{job="incident-api-health", instance="http://incident-api.incident-api.svc:8000/health", namespace="incident-api", service="incident-api"}'
+        values: '1x19 0 0 0 1x20'    # 45s of failures, then healthy again
+    alert_rule_test:
+      - alertname: IncidentApiDown
+        eval_time: 6m
+        exp_alerts: []
+
+  # --- IncidentApiProbeMissing ----------------------------------------
+  - name: missing probe data is itself an alert
+    interval: 15s
+    input_series:
+      - series: 'up{job="something-else"}'
+        values: '1x40'
+    alert_rule_test:
+      - alertname: IncidentApiProbeMissing
+        eval_time: 6m
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: incident-api-health
+            exp_annotations:
+              summary: No blackbox probe results for the Incident API
+              description: Prometheus has no probe_success series for job incident-api-health, so IncidentApiDown cannot fire. Check the Probe object and the blackbox exporter.
+              runbook_url: https://github.com/brigghouse/k8s-observability-lab/blob/main/docs/runbooks/api-down.md
+
+  # --- Burn-rate alerts -------------------------------------------------
+  - name: one failed probe in 5 minutes does not page
+    interval: 15s
+    input_series:
+      - series: 'probe_success{job="incident-api-health", instance="http://incident-api.incident-api.svc:8000/health", namespace="incident-api", service="incident-api"}'
+        values: '1x240 0 1x20'       # 1h healthy, one failure, healthy
+    alert_rule_test:
+      - alertname: IncidentApiErrorBudgetBurnFast
+        eval_time: 1h3m
+        exp_alerts: []
+
+  - name: total outage burns the budget fast and pages
+    interval: 15s
+    input_series:
+      - series: 'probe_success{job="incident-api-health", instance="http://incident-api.incident-api.svc:8000/health", namespace="incident-api", service="incident-api"}'
+        values: '1x239 0x40'         # 1h healthy, then 10m down
+    alert_rule_test:
+      - alertname: IncidentApiErrorBudgetBurnFast
+        eval_time: 1h10m
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              slo: availability
+              job: incident-api-health
+              instance: http://incident-api.incident-api.svc:8000/health
+              namespace: incident-api
+              service: incident-api
+            exp_annotations:
+              summary: Incident API is burning its error budget fast
+              description: 'Error ratio over the last hour is 17.08%. At this rate the 30-day budget is gone in under 5 days.'
+              runbook_url: https://github.com/brigghouse/k8s-observability-lab/blob/main/docs/runbooks/error-budget-burn.md
+
+  - name: a steady 2% failure rate opens a ticket but does not page
+    interval: 1m
+    input_series:
+      - series: 'probe_success{job="incident-api-health", instance="http://incident-api.incident-api.svc:8000/health", namespace="incident-api", service="incident-api"}'
+        values: '1x48 0 1x48 0 1x48 0 1x48 0 1x48 0 1x48 0 1x48 0 1x48 0 1x48 0 1x48 0 1x48 0 1x48 0 1x48 0 1x48 0 1x48 0 1x48 0 1x48 0 1x48 0 1x48 0 1x48 0 1x48 0 1x48 0 1x48 0 1x48 0 1x48 0 1x48 0 1x48 0 1x48 0 1x48 0 1x48 0'             # 1 failure in every 50 probes, for 25h
+    alert_rule_test:
+      - alertname: IncidentApiErrorBudgetBurnFast
+        eval_time: 1d
+        exp_alerts: []
+      - alertname: IncidentApiErrorBudgetBurnSlow
+        eval_time: 1d
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              slo: availability
+              job: incident-api-health
+              instance: http://incident-api.incident-api.svc:8000/health
+              namespace: incident-api
+              service: incident-api
+            exp_annotations:
+              summary: Incident API is steadily using up its error budget
+              description: 'Error ratio is 1.944%. The budget will run out before the 30-day window ends.'
+              runbook_url: https://github.com/brigghouse/k8s-observability-lab/blob/main/docs/runbooks/error-budget-burn.md
+
+  # --- Latency ------------------------------------------------------------
+  - name: slow health checks for 10m raise a latency warning
+    interval: 15s
+    input_series:
+      - series: 'probe_duration_seconds{job="incident-api-health", instance="http://incident-api.incident-api.svc:8000/health", namespace="incident-api", service="incident-api"}'
+        values: '0.05x19 0.8x80'     # fast for 5m, then 800ms for 20m
+    alert_rule_test:
+      - alertname: IncidentApiHighLatency
+        eval_time: 12m
+        exp_alerts: []
+      - alertname: IncidentApiHighLatency
+        eval_time: 20m
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: incident-api-health
+              instance: http://incident-api.incident-api.svc:8000/health
+              namespace: incident-api
+              service: incident-api
+            exp_annotations:
+              summary: Incident API health check p95 latency above 0.5s
+              description: 'p95 probe duration over 5 minutes is 800ms.'
+              runbook_url: https://github.com/brigghouse/k8s-observability-lab/blob/main/docs/runbooks/high-latency.md
+
+  # --- Restarts and memory -------------------------------------------------
+  - name: three restarts in 30 minutes
+    interval: 1m
+    input_series:
+      - series: 'kube_pod_container_status_restarts_total{namespace="incident-api", pod="incident-api-7d9f-abcde", container="api"}'
+        values: '0x10 1x5 2x5 3x10'
+    alert_rule_test:
+      - alertname: IncidentApiPodRestarting
+        eval_time: 25m
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              namespace: incident-api
+              pod: incident-api-7d9f-abcde
+              container: api
+            exp_annotations:
+              summary: Incident API container keeps restarting
+              description: 'incident-api-7d9f-abcde restarted 3 times in 30m.'
+              runbook_url: https://github.com/brigghouse/k8s-observability-lab/blob/main/docs/runbooks/pod-restarts.md
+
+  - name: memory above 90% of the limit for 5 minutes
+    interval: 1m
+    input_series:
+      - series: 'container_memory_working_set_bytes{namespace="incident-api", pod="incident-api-7d9f-abcde", container="api"}'
+        values: '200000000x5 377487360x10'   # 360 MiB of a 384 MiB limit
+      - series: 'kube_pod_container_resource_limits{namespace="incident-api", pod="incident-api-7d9f-abcde", container="api", resource="memory", unit="byte"}'
+        values: '402653184x15'
+    alert_rule_test:
+      - alertname: IncidentApiMemoryNearLimit
+        eval_time: 7m
+        exp_alerts: []
+      - alertname: IncidentApiMemoryNearLimit
+        eval_time: 12m
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              namespace: incident-api
+              pod: incident-api-7d9f-abcde
+            exp_annotations:
+              summary: Incident API container is close to its memory limit
+              description: 'incident-api-7d9f-abcde is using 93.75% of its memory limit and will be OOM-killed if it keeps growing.'
+              runbook_url: https://github.com/brigghouse/k8s-observability-lab/blob/main/docs/runbooks/memory-near-limit.md

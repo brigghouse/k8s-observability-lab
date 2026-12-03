@@ -1,0 +1,26 @@
+# prometheus-blackbox-exporter values. Chart version is pinned in scripts/versions.env.
+fullnameOverride: blackbox-exporter
+
+securityContext:
+  runAsNonRoot: true
+  runAsUser: 1000
+  runAsGroup: 1000
+  readOnlyRootFilesystem: true
+  allowPrivilegeEscalation: false
+  capabilities:
+    drop: ["ALL"]
+
+resources:
+  requests: {cpu: 10m, memory: 24Mi}
+  limits: {memory: 64Mi}
+
+config:
+  modules:
+    http_2xx:
+      prober: http
+      timeout: 5s
+      http:
+        valid_http_versions: ["HTTP/1.1", "HTTP/2.0"]
+        valid_status_codes: []   # empty = any 2xx
+        follow_redirects: false
+        preferred_ip_protocol: ip4

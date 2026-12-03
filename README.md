@@ -115,7 +115,7 @@ On every run the `build` job builds the image from secure-api-platform, generate
 
 ## Monitoring and alerts
 
-The API has no `/metrics` endpoint yet (one is being added upstream), so availability is measured from outside with the blackbox exporter, which requests `GET /health` through the Service every 10 seconds. With `metrics.enabled=true` the chart adds a ServiceMonitor for `/metrics` and the SLI switches to real request outcomes; the alert rules do not change. See [ADR 0002](docs/adr/0002-blackbox-probes-plus-app-metrics.md).
+The API serves Prometheus metrics on `/metrics`, but by default the chart measures availability from outside with the blackbox exporter, which requests `GET /health` through the Service every 10 seconds. With `metrics.enabled=true` the chart adds a ServiceMonitor for `/metrics` and the SLI switches to real request outcomes; the alert rules do not change. See [ADR 0002](docs/adr/0002-blackbox-probes-plus-app-metrics.md).
 
 **SLO: 99.5% availability over 30 days**, an error budget of about 3 h 36 min. Full reasoning, including why not 99.9%: [docs/SLO.md](docs/SLO.md).
 
@@ -199,10 +199,10 @@ Not proved in CI: the Argo CD manifests and promotion flow, the production Kyver
 
 ## Limits
 
-- **One replica.** SQLite on a ReadWriteOnce volume and an in-memory login throttle mean one pod. Deploys and node drains are short outages, which is why the SLO is 99.5%. Scaling out needs Postgres and a shared throttle store; the chart has the HPA and PDB ready but refuses to render them on SQLite ([ADR 0001](docs/adr/0001-sqlite-single-replica.md)).
+- **One replica.** SQLite on a ReadWriteOnce volume and an in-memory login throttle mean one pod. Deploys and node drains are short outages, which is why the SLO is 99.5%. Scaling out needs the API's Postgres mode (supported by the API, not yet deployed by this chart) and a shared throttle store; the chart has the HPA and PDB ready but refuses to render them on SQLite ([ADR 0001](docs/adr/0001-sqlite-single-replica.md)).
 - **`SECRET_KEY` is an environment variable**, because the app reads it only from the environment. It still comes from a Secret, but anyone who can exec into the pod can read it. A mounted file (or an external secrets operator plus a file) would be better; it needs an app change.
 - **No secret rotation or external secret store.** The key is generated once at install. Rotating it logs everyone out.
-- **Client IPs behind an ingress.** uvicorn trusts forwarded headers only from 127.0.0.1, so behind ingress-nginx the app's per-IP login throttle sees the ingress pod's address. The prod values add an ingress rate limit, but per-client throttling at the app would need `--forwarded-allow-ips` set to the ingress range.
+- **Client IPs behind an ingress.** uvicorn trusts forwarded headers only from 127.0.0.1, so behind ingress-nginx the app's per-IP login throttle sees the ingress pod's address. The prod values add an ingress rate limit, but per-client throttling at the app needs the API's `FORWARDED_ALLOW_IPS` set to the ingress range, which these values do not set yet.
 - **Probe-based SLI** samples every 10 s and only tests `/health`, which does not touch the database. Outages under about 10 s can be missed, and a broken database with a healthy process is only caught once request metrics are on.
 - **Burn-rate alerts on a fresh Prometheus.** With less history than the long window, the long window is dominated by recent data, so a short outage on a new cluster can fire both burn-rate alerts. Real clusters with days of data behave as the tests describe.
 - **Dashboard** assumes the `incident-api` namespace, release name and probe job name.

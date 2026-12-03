@@ -1,0 +1,11 @@
+# Kyverno values for the kind lab. Chart version is pinned in scripts/versions.env.
+# One replica per controller is enough for a test cluster; production runs 3
+# admission controller replicas so a single pod loss does not block admission.
+admissionController:
+  replicas: 1
+backgroundController:
+  replicas: 1
+reportsController:
+  replicas: 1
+cleanupController:
+  enabled: false

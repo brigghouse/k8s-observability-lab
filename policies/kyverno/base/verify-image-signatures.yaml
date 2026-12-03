@@ -1,0 +1,62 @@
+# Supply-chain gate: images from ghcr.io/brigghouse/incident-api must carry a
+# cosign keyless signature AND a signed CycloneDX SBOM attestation, both made by
+# this repository's CI workflow on main (GitHub OIDC identity, Rekor-logged).
+# Matching images are rewritten to their digest so the verified bytes are the
+# bytes that run.
+#
+# Audit in the kind lab (its image is built locally and never signed, and does
+# not match the glob anyway); policies/kyverno/production/ switches it to Deny
+# with failurePolicy Fail.
+apiVersion: policies.kyverno.io/v1
+kind: ImageValidatingPolicy
+metadata:
+  name: verify-image-signatures
+  annotations:
+    policies.kyverno.io/title: Require signed images with an SBOM attestation
+    policies.kyverno.io/severity: high
+spec:
+  validationActions: [Audit]
+  failurePolicy: Ignore
+  webhookConfiguration:
+    timeoutSeconds: 30
+  matchConstraints:
+    namespaceSelector:
+      matchLabels:
+        security.lab/enforce: "true"
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [pods]
+  matchImageReferences:
+    - glob: "ghcr.io/brigghouse/incident-api*"
+  validationConfigurations:
+    mutateDigest: true
+    verifyDigest: true
+    required: true
+  attestors:
+    - name: ci
+      cosign:
+        keyless:
+          identities:
+            - issuer: https://token.actions.githubusercontent.com
+              subject: https://github.com/brigghouse/k8s-observability-lab/.github/workflows/ci.yml@refs/heads/main
+        ctlog:
+          url: https://rekor.sigstore.dev
+  attestations:
+    - name: sbom
+      intoto:
+        type: https://cyclonedx.org/bom
+  variables:
+    - name: allImages
+      expression: >-
+        images.?containers.orValue([]) + images.?initContainers.orValue([]) +
+        images.?ephemeralContainers.orValue([])
+  validations:
+    - expression: >-
+        variables.allImages.map(image, verifyImageSignatures(image, [attestors.ci])).all(n, n > 0)
+      message: Image must be signed by the k8s-observability-lab CI workflow on main.
+    - expression: >-
+        variables.allImages.map(image,
+          verifyAttestationSignatures(image, attestations.sbom, [attestors.ci])).all(n, n > 0)
+      message: Image must have a CycloneDX SBOM attestation signed by the same workflow.

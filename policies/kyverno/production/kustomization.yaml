@@ -1,0 +1,24 @@
+# Production profile: same policies, but an image from another registry, or one
+# without a valid signature and SBOM attestation, is rejected at admission.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../base
+patches:
+  - target:
+      kind: ValidatingPolicy
+      name: restrict-image-registry
+    patch: |-
+      - op: replace
+        path: /spec/validationActions
+        value: [Deny]
+  - target:
+      kind: ImageValidatingPolicy
+      name: verify-image-signatures
+    patch: |-
+      - op: replace
+        path: /spec/validationActions
+        value: [Deny]
+      - op: replace
+        path: /spec/failurePolicy
+        value: Fail

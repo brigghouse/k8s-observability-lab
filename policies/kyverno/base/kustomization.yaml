@@ -1,0 +1,10 @@
+# Lab profile: the four hardening policies deny, the supply-chain pair audits.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - disallow-privileged-containers.yaml
+  - require-run-as-non-root.yaml
+  - require-resource-limits.yaml
+  - disallow-latest-tag.yaml
+  - restrict-image-registry.yaml
+  - verify-image-signatures.yaml

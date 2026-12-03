@@ -1,0 +1,8 @@
+apiVersion: cli.kyverno.io/v1alpha1
+kind: Values
+namespaceSelector:
+  - name: incident-api
+    labels:
+      security.lab/enforce: "true"
+  - name: sandbox
+    labels: {}

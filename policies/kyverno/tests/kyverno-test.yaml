@@ -1,0 +1,53 @@
+# verify-image-signatures (ImageValidatingPolicy) is not unit-tested here: it
+# needs the registry and the Rekor log. CI checks the same identity with
+# `cosign verify` and `cosign verify-attestation` after signing instead.
+apiVersion: cli.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: lab-policies
+policies:
+  - ../base/disallow-privileged-containers.yaml
+  - ../base/require-run-as-non-root.yaml
+  - ../base/require-resource-limits.yaml
+  - ../base/disallow-latest-tag.yaml
+  - ../base/restrict-image-registry.yaml
+resources:
+  - resources.yaml
+variables: values.yaml
+results:
+  - {isValidatingPolicy: true, policy: disallow-privileged-containers, kind: Pod, result: pass,
+     resources: [good-pod, bad-root, bad-no-limits, bad-latest, bad-registry]}
+  - {isValidatingPolicy: true, policy: disallow-privileged-containers, kind: Pod, result: fail,
+     resources: [bad-privileged, bad-privileged-init]}
+  - {isValidatingPolicy: true, policy: disallow-privileged-containers, kind: Deployment, result: pass,
+     resources: [good-deployment]}
+
+  - {isValidatingPolicy: true, policy: require-run-as-non-root, kind: Pod, result: pass,
+     resources: [good-pod, bad-privileged, bad-no-limits, bad-latest, bad-registry]}
+  - {isValidatingPolicy: true, policy: require-run-as-non-root, kind: Pod, result: fail,
+     resources: [bad-root, bad-root-override]}
+  - {isValidatingPolicy: true, policy: require-run-as-non-root, kind: Deployment, result: pass,
+     resources: [good-deployment]}
+
+  - {isValidatingPolicy: true, policy: require-resource-limits, kind: Pod, result: pass,
+     resources: [good-pod, bad-privileged, bad-root, bad-latest, bad-registry]}
+  - {isValidatingPolicy: true, policy: require-resource-limits, kind: Pod, result: fail,
+     resources: [bad-no-limits]}
+  - {isValidatingPolicy: true, policy: require-resource-limits, kind: Deployment, result: fail,
+     resources: [bad-deployment-no-limits]}
+
+  - {isValidatingPolicy: true, policy: disallow-latest-tag, kind: Pod, result: pass,
+     resources: [good-pod, good-digest]}
+  - {isValidatingPolicy: true, policy: disallow-latest-tag, kind: Pod, result: fail,
+     resources: [bad-latest, bad-no-tag]}
+
+  - {isValidatingPolicy: true, policy: restrict-image-registry, kind: Pod, result: pass,
+     resources: [good-pod, good-digest]}
+  - {isValidatingPolicy: true, policy: restrict-image-registry, kind: Pod, result: fail,
+     resources: [bad-registry]}
+
+  # Namespace without the security.lab/enforce label: policies do not apply.
+  - {isValidatingPolicy: true, policy: disallow-privileged-containers, kind: Pod, result: skip,
+     resources: [out-of-scope]}
+  - {isValidatingPolicy: true, policy: disallow-latest-tag, kind: Pod, result: skip,
+     resources: [out-of-scope]}

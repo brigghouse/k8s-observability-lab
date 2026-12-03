@@ -1,0 +1,8 @@
+# Single-node kind cluster for the lab and for CI.
+# kind's default CNI (kindnet) enforces NetworkPolicy since kind v0.24,
+# which the smoke test relies on to prove the default-deny policy works.
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: obs-lab
+nodes:
+  - role: control-plane

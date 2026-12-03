@@ -1,0 +1,14 @@
+# Tool binaries and generated output
+.bin/
+build/
+# Local checkout of secure-api-platform used by `make up`
+.work/
+# Editor and OS files
+.DS_Store
+*.swp
+.idea/
+.vscode/
+# Never commit kubeconfigs or secrets
+*.kubeconfig
+kubeconfig
+*.env.local

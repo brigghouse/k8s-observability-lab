@@ -1,0 +1,21 @@
+{{- if .Values.persistence.enabled }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "incident-api.fullname" . }}-data
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "incident-api.labels" . | nindent 4 }}
+  annotations:
+    # Keep the incident database if the release is uninstalled by mistake.
+    helm.sh/resource-policy: keep
+spec:
+  accessModes:
+    - {{ .Values.persistence.accessMode }}
+  {{- with .Values.persistence.storageClassName }}
+  storageClassName: {{ . }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.persistence.size }}
+{{- end }}

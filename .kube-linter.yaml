@@ -1,0 +1,26 @@
+# Every built-in kube-linter check runs, minus the ones below. Each exclusion
+# says why; anything not listed here fails CI.
+checks:
+  addAllBuiltIn: true
+  exclude:
+    # Style: key order in rendered YAML is decided by Helm, not by us.
+    - sorted-keys
+    # One replica on purpose: SQLite on a ReadWriteOnce volume (docs/adr/0001).
+    - minimum-three-replicas
+    - hpa-minimum-three-replicas
+    # Recreate on purpose: two pods must never open the same SQLite file.
+    - no-rolling-update-strategy
+    # The app reads SECRET_KEY from the environment only (app/config.py in
+    # secure-api-platform). The value still comes from a Secret via secretKeyRef
+    # and is never in the manifest. Reading it from a mounted file would need an
+    # app change; listed under Limits in the README.
+    - env-value-from
+    - read-secret-from-env-var
+    # Single-node kind cluster; node placement is a per-cluster decision.
+    - no-node-affinity
+    # Default resolver settings are fine; the app makes no outbound DNS lookups.
+    - dnsconfig-options
+    # Organisation-specific conventions (owner label, contact e-mail annotation)
+    # that need a real org's values to mean anything.
+    - required-label-owner
+    - required-annotation-email

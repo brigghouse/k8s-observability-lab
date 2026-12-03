@@ -1,0 +1,25 @@
+{{- if .Values.probe.enabled }}
+# Blackbox probe: Prometheus asks the blackbox exporter to GET /health through the
+# Service, the same path a client takes, and records success and duration.
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: {{ include "incident-api.fullname" . }}-health
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "incident-api.labels" . | nindent 4 }}
+spec:
+  jobName: {{ .Values.probe.jobName }}
+  interval: {{ .Values.probe.interval }}
+  scrapeTimeout: {{ .Values.probe.scrapeTimeout }}
+  module: {{ .Values.probe.module }}
+  prober:
+    url: {{ .Values.probe.proberUrl }}
+  targets:
+    staticConfig:
+      static:
+        - http://{{ include "incident-api.fullname" . }}.{{ .Release.Namespace }}.svc:{{ .Values.service.port }}/health
+      labels:
+        namespace: {{ .Release.Namespace }}
+        service: {{ include "incident-api.fullname" . }}
+{{- end }}

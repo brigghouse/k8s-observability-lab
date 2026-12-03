@@ -1,0 +1,209 @@
+# Default values for incident-api.
+# Defaults are the "dev on kind" profile. environments/prod/values.yaml shows the
+# production overrides (signed image by digest from GHCR, Ingress, stricter alert routing).
+
+# One replica on purpose. The API stores data in SQLite on a ReadWriteOnce volume,
+# and its login throttle lives in process memory. Two replicas would each have their
+# own database and their own throttle. See docs/adr/0001-sqlite-single-replica.md.
+replicaCount: 1
+
+image:
+  repository: incident-tracker-api
+  # Empty means .Chart.AppVersion. CI and `make up` set an immutable tag (git SHA).
+  tag: ""
+  # When set, the image is referenced by digest and tag is ignored. Use in production.
+  digest: ""
+  # Refuse to render without a digest. On in production (environments/prod).
+  requireDigest: false
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+
+nameOverride: ""
+fullnameOverride: ""
+
+serviceAccount:
+  create: true
+  name: ""
+  annotations: {}
+
+# The API needs no Kubernetes API access, so no token is mounted.
+automountServiceAccountToken: false
+
+podAnnotations: {}
+podLabels: {}
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  runAsGroup: 10001
+  fsGroup: 10001
+  fsGroupChangePolicy: OnRootMismatch
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  allowPrivilegeEscalation: false
+  privileged: false
+  readOnlyRootFilesystem: true
+  runAsNonRoot: true
+  runAsUser: 10001
+  runAsGroup: 10001
+  capabilities:
+    drop: ["ALL"]
+  seccompProfile:
+    type: RuntimeDefault
+
+# Settings passed to the app (see app/config.py in secure-api-platform).
+config:
+  databasePath: /data/incidents.db
+  tokenMinutes: 30
+  loginAttempts: 5
+  loginWindowSeconds: 300
+
+# SECRET_KEY (JWT signing key, >= 32 chars) always comes from a Secret.
+# Default: an existing Secret created out of band (`make up` and CI generate one with
+# `openssl rand -hex 32`). Nothing secret is ever written to this repository.
+secret:
+  existingSecret: incident-api-secret
+  key: SECRET_KEY
+
+service:
+  type: ClusterIP
+  port: 8000
+
+ingress:
+  enabled: false
+  className: nginx
+  annotations: {}
+  host: incidents.example.internal
+  # Only these prefixes are routed. /docs and /metrics stay cluster-internal.
+  paths:
+    - /auth
+    - /incidents
+    - /audit
+    - /health
+  tls: []
+
+# Argon2 password hashing uses about 64 MiB per hash in flight, so memory is sized
+# for a few concurrent logins rather than for idle use.
+resources:
+  requests:
+    cpu: 50m
+    memory: 128Mi
+  limits:
+    cpu: 500m
+    memory: 384Mi
+    ephemeral-storage: 128Mi
+
+probes:
+  startup:
+    periodSeconds: 2
+    failureThreshold: 30
+  readiness:
+    periodSeconds: 5
+    timeoutSeconds: 2
+    failureThreshold: 2
+  liveness:
+    periodSeconds: 10
+    timeoutSeconds: 2
+    failureThreshold: 3
+
+terminationGracePeriodSeconds: 20
+
+persistence:
+  # true: PersistentVolumeClaim (data survives pod deletion; forces Recreate strategy).
+  # false: emptyDir (data is lost when the pod goes).
+  enabled: true
+  storageClassName: ""
+  accessMode: ReadWriteOnce
+  size: 1Gi
+
+# /tmp is a memory-backed emptyDir: what is written there counts against the
+# container memory limit, so keep it small.
+tmp:
+  sizeLimit: 64Mi
+
+# Scale-out objects. Rendering fails if these are turned on while the app still
+# uses SQLite, unless you set allowSplitData=true to acknowledge that each replica
+# gets its own database. They exist so the chart is ready for a Postgres backend.
+autoscaling:
+  enabled: false
+  minReplicas: 2
+  maxReplicas: 4
+  targetCPUUtilizationPercentage: 70
+  targetMemoryUtilizationPercentage: 80
+
+podDisruptionBudget:
+  enabled: false
+  minAvailable: 1
+
+allowSplitData: false
+
+nodeSelector: {}
+tolerations: []
+affinity: {}
+
+networkPolicy:
+  enabled: true
+  # Namespaces allowed to reach the API port. Matched on kubernetes.io/metadata.name.
+  allowFromNamespaces:
+    - ingress-nginx
+    - monitoring
+  # Allow DNS egress to kube-system. The app makes no other outbound calls.
+  allowDNS: true
+
+# Synthetic monitoring with the Prometheus blackbox exporter (Probe CRD).
+# Works even if the app exposes no metrics at all.
+probe:
+  enabled: true
+  interval: 10s
+  scrapeTimeout: 5s
+  module: http_2xx
+  proberUrl: blackbox-exporter.monitoring.svc:9115
+  jobName: incident-api-health
+
+# Scrape the app's own /metrics endpoint with a ServiceMonitor. When enabled, the
+# availability SLI switches from probe results to real request outcomes.
+metrics:
+  enabled: false
+  path: /metrics
+  interval: 15s
+  # Metric names the rules expect from the app. Change them here if the app's
+  # instrumentation uses different names; the rules and promtool tests follow.
+  names:
+    requestsTotal: http_requests_total
+    requestDurationBucket: http_request_duration_seconds_bucket
+    loginFailuresTotal: incident_api_login_failures_total
+  # Label on requestsTotal that carries the HTTP status code.
+  statusLabel: status
+  # Paths excluded from the SLI (health checks and the metrics endpoint itself).
+  excludedHandlers: '/health|/metrics'
+  handlerLabel: handler
+
+alerts:
+  enabled: true
+  runbookBaseUrl: https://github.com/brigghouse/k8s-observability-lab/blob/main/docs/runbooks
+  slo:
+    # 99.5% availability over 30 days -> 0.5% error budget (about 3h 36m per 30 days).
+    objective: 0.995
+  apiDownFor: 1m
+  latency:
+    p95Seconds: 0.5
+    for: 10m
+  restarts:
+    threshold: 3
+    window: 30m
+  memory:
+    ratio: 0.9
+    for: 5m
+  loginFailures:
+    # Failed logins per second across the service, sustained for 5 minutes.
+    ratePerSecond: 1
+    for: 5m
+
+grafanaDashboard:
+  enabled: true
+  # Label the kube-prometheus-stack Grafana sidecar watches.
+  label: grafana_dashboard
+  labelValue: "1"

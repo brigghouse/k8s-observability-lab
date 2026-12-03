@@ -1,0 +1,12 @@
+apiVersion: v2
+name: incident-api
+description: Hardened deployment of the secure-api-platform incident tracker API, with blackbox probing, optional /metrics scraping and SLO burn-rate alerts.
+type: application
+version: 0.1.0
+appVersion: "1.0.0"
+home: https://github.com/brigghouse/k8s-observability-lab
+sources:
+  - https://github.com/brigghouse/secure-api-platform
+maintainers:
+  - name: Ian Brighouse
+kubeVersion: ">=1.29.0-0"

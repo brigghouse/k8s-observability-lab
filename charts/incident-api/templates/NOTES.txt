@@ -1,0 +1,6 @@
+incident-api {{ include "incident-api.image" . }} is deployed in namespace {{ .Release.Namespace }}.
+
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "incident-api.fullname" . }} 8000:{{ .Values.service.port }}
+  curl -s localhost:8000/health
+
+The first user registered becomes admin; registration then closes.

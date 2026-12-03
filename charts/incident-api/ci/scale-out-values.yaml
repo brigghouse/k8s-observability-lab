@@ -1,0 +1,27 @@
+# Renders every optional object (HPA, PDB, Ingress, ServiceMonitor) so CI can
+# schema-check and lint them. Not a deployable profile: with SQLite each replica
+# would get its own database, which allowSplitData acknowledges explicitly.
+replicaCount: 2
+allowSplitData: true
+persistence:
+  enabled: false
+autoscaling:
+  enabled: true
+podDisruptionBudget:
+  enabled: true
+ingress:
+  enabled: true
+  tls:
+    - hosts: [incidents.example.internal]
+      secretName: incidents-tls
+metrics:
+  enabled: true
+affinity:
+  podAntiAffinity:
+    preferredDuringSchedulingIgnoredDuringExecution:
+      - weight: 100
+        podAffinityTerm:
+          topologyKey: kubernetes.io/hostname
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: incident-api

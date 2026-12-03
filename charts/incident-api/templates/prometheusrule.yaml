@@ -1,0 +1,172 @@
+{{- if .Values.alerts.enabled }}
+{{- $ns := .Release.Namespace }}
+{{- $svc := include "incident-api.fullname" . }}
+{{- $probe := printf "job=\"%s\"" .Values.probe.jobName }}
+{{- $m := .Values.metrics }}
+{{- $req := printf "namespace=\"%s\", job=\"%s\", %s!~\"%s\"" $ns $svc $m.handlerLabel $m.excludedHandlers }}
+{{- $budget := printf "(1 - %v)" .Values.alerts.slo.objective }}
+{{- $rb := .Values.alerts.runbookBaseUrl }}
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ $svc }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "incident-api.labels" . | nindent 4 }}
+spec:
+  groups:
+    # ------------------------------------------------------------------
+    # SLI: fraction of failed events over several windows.
+    # With metrics.enabled=false the events are blackbox probes of /health.
+    # With metrics.enabled=true they are real HTTP requests (5xx = failure).
+    # The burn-rate alerts below read only these recording rules, so they
+    # do not change when the SLI source changes.
+    # ------------------------------------------------------------------
+    - name: incident-api.slo.recording
+      interval: 30s
+      rules:
+        {{- range list "5m" "30m" "1h" "2h" "6h" "1d" "3d" }}
+        - record: incident_api:slo_errors:ratio_rate{{ . }}
+          {{- if $m.enabled }}
+          expr: |
+            sum(rate({{ $m.names.requestsTotal }}{ {{- $req }}, {{ $m.statusLabel }}=~"5.."}[{{ . }}]))
+            /
+            sum(rate({{ $m.names.requestsTotal }}{ {{- $req }}}[{{ . }}]))
+          {{- else }}
+          expr: 1 - avg_over_time(probe_success{ {{- $probe }}}[{{ . }}])
+          {{- end }}
+          labels:
+            service: {{ $svc }}
+            namespace: {{ $ns }}
+        {{- end }}
+
+    # ------------------------------------------------------------------
+    # Multi-window, multi-burn-rate alerts (Google SRE workbook, ch. 5).
+    # SLO {{ .Values.alerts.slo.objective }} -> error budget {{ $budget }}.
+    # A burn rate of 1 spends the whole 30-day budget in exactly 30 days.
+    #   14.4x over 1h (and 5m)  -> 2% of the budget gone in 1 hour   -> page
+    #    6x   over 6h (and 30m) -> 5% of the budget gone in 6 hours  -> page
+    #    3x   over 1d (and 2h)  -> 10% of the budget gone in 1 day   -> ticket
+    #    1x   over 3d (and 6h)  -> 10% of the budget gone in 3 days  -> ticket
+    # The short window makes the alert stop soon after the problem stops.
+    # ------------------------------------------------------------------
+    - name: incident-api.slo.alerts
+      rules:
+        - alert: IncidentApiErrorBudgetBurnFast
+          expr: |
+            (
+              incident_api:slo_errors:ratio_rate1h{service="{{ $svc }}"} > (14.4 * {{ $budget }})
+              and
+              incident_api:slo_errors:ratio_rate5m{service="{{ $svc }}"} > (14.4 * {{ $budget }})
+            )
+            or
+            (
+              incident_api:slo_errors:ratio_rate6h{service="{{ $svc }}"} > (6 * {{ $budget }})
+              and
+              incident_api:slo_errors:ratio_rate30m{service="{{ $svc }}"} > (6 * {{ $budget }})
+            )
+          labels:
+            severity: critical
+            slo: availability
+          annotations:
+            summary: Incident API is burning its error budget fast
+            description: {{`'Error ratio over the last hour is {{ $value | humanizePercentage }}. At this rate the 30-day budget is gone in under 5 days.'`}}
+            runbook_url: {{ $rb }}/error-budget-burn.md
+        - alert: IncidentApiErrorBudgetBurnSlow
+          expr: |
+            (
+              incident_api:slo_errors:ratio_rate1d{service="{{ $svc }}"} > (3 * {{ $budget }})
+              and
+              incident_api:slo_errors:ratio_rate2h{service="{{ $svc }}"} > (3 * {{ $budget }})
+            )
+            or
+            (
+              incident_api:slo_errors:ratio_rate3d{service="{{ $svc }}"} > (1 * {{ $budget }})
+              and
+              incident_api:slo_errors:ratio_rate6h{service="{{ $svc }}"} > (1 * {{ $budget }})
+            )
+          labels:
+            severity: warning
+            slo: availability
+          annotations:
+            summary: Incident API is steadily using up its error budget
+            description: {{`'Error ratio is {{ $value | humanizePercentage }}. The budget will run out before the 30-day window ends.'`}}
+            runbook_url: {{ $rb }}/error-budget-burn.md
+
+    # ------------------------------------------------------------------
+    # Symptom and cause alerts that do not depend on the SLO maths.
+    # ------------------------------------------------------------------
+    - name: incident-api.alerts
+      rules:
+        - alert: IncidentApiDown
+          expr: probe_success{ {{- $probe }}} == 0
+          for: {{ .Values.alerts.apiDownFor }}
+          labels:
+            severity: critical
+          annotations:
+            summary: Incident API health check is failing
+            description: {{`'GET {{ $labels.instance }} has failed every probe for at least`}} {{ .Values.alerts.apiDownFor }}.'
+            runbook_url: {{ $rb }}/api-down.md
+        - alert: IncidentApiProbeMissing
+          expr: absent(probe_success{ {{- $probe }}})
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: No blackbox probe results for the Incident API
+            description: Prometheus has no probe_success series for job {{ .Values.probe.jobName }}, so IncidentApiDown cannot fire. Check the Probe object and the blackbox exporter.
+            runbook_url: {{ $rb }}/api-down.md
+        - alert: IncidentApiHighLatency
+          expr: quantile_over_time(0.95, probe_duration_seconds{ {{- $probe }}}[5m]) > {{ .Values.alerts.latency.p95Seconds }}
+          for: {{ .Values.alerts.latency.for }}
+          labels:
+            severity: warning
+          annotations:
+            summary: Incident API health check p95 latency above {{ .Values.alerts.latency.p95Seconds }}s
+            description: {{`'p95 probe duration over 5 minutes is {{ $value | humanizeDuration }}.'`}}
+            runbook_url: {{ $rb }}/high-latency.md
+        {{- if $m.enabled }}
+        - alert: IncidentApiHighRequestLatency
+          expr: |
+            histogram_quantile(0.95,
+              sum by (le) (rate({{ $m.names.requestDurationBucket }}{ {{- $req }}}[5m]))
+            ) > {{ .Values.alerts.latency.p95Seconds }}
+          for: {{ .Values.alerts.latency.for }}
+          labels:
+            severity: warning
+          annotations:
+            summary: Incident API request p95 latency above {{ .Values.alerts.latency.p95Seconds }}s
+            description: {{`'p95 server-side request duration over 5 minutes is {{ $value | humanizeDuration }}.'`}}
+            runbook_url: {{ $rb }}/high-latency.md
+        - alert: IncidentApiLoginFailuresHigh
+          expr: sum(rate({{ $m.names.loginFailuresTotal }}{namespace="{{ $ns }}", job="{{ $svc }}"}[5m])) > {{ .Values.alerts.loginFailures.ratePerSecond }}
+          for: {{ .Values.alerts.loginFailures.for }}
+          labels:
+            severity: warning
+          annotations:
+            summary: Sustained failed logins against the Incident API
+            description: {{`'{{ $value | humanize }} failed logins per second for 5 minutes. Possible password spraying or credential stuffing.'`}}
+            runbook_url: {{ $rb }}/login-failures.md
+        {{- end }}
+        - alert: IncidentApiPodRestarting
+          expr: increase(kube_pod_container_status_restarts_total{namespace="{{ $ns }}", pod=~"{{ $svc }}-.*", container="api"}[{{ .Values.alerts.restarts.window }}]) >= {{ .Values.alerts.restarts.threshold }}
+          labels:
+            severity: warning
+          annotations:
+            summary: Incident API container keeps restarting
+            description: {{`'{{ $labels.pod }} restarted {{ $value | humanize }} times in`}} {{ .Values.alerts.restarts.window }}.'
+            runbook_url: {{ $rb }}/pod-restarts.md
+        - alert: IncidentApiMemoryNearLimit
+          expr: |
+            max by (namespace, pod) (container_memory_working_set_bytes{namespace="{{ $ns }}", pod=~"{{ $svc }}-.*", container="api"})
+            /
+            max by (namespace, pod) (kube_pod_container_resource_limits{namespace="{{ $ns }}", pod=~"{{ $svc }}-.*", container="api", resource="memory"})
+            > {{ .Values.alerts.memory.ratio }}
+          for: {{ .Values.alerts.memory.for }}
+          labels:
+            severity: warning
+          annotations:
+            summary: Incident API container is close to its memory limit
+            description: {{`'{{ $labels.pod }} is using {{ $value | humanizePercentage }} of its memory limit and will be OOM-killed if it keeps growing.'`}}
+            runbook_url: {{ $rb }}/memory-near-limit.md
+{{- end }}
